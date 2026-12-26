@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
-import { Result, Schema } from "effect";
+import { Option, Result, Schema } from "effect";
 import {
   extractResourceProviderManifest,
   ResourceProviderManifestSchema,
@@ -11,13 +11,19 @@ import { compute, type ComputeComponentApi } from "../src/index";
 
 const { worker, filesystem } = compute.resourceTypes;
 
+/** What a listing under a parent is decided on. */
+const placeListed = <Place extends object>(listed: Place | "everything"): Place =>
+  listed === "everything" ? expect.unreachable("the type is listed under a parent") : listed;
+
+const pool = { id: "decomp", reach: "decomp", parts: { pool: "decomp" } };
+
 describe("worker and filesystem ids", () => {
   test.each([
-    { name: "a pool and a name", text: "decomp/run-12-compile", parsed: { id: "decomp/run-12-compile", reach: "decomp" } },
-    { name: "one character each", text: "a/b", parsed: { id: "a/b", reach: "a" } },
-  ])("$name parse into the pool the reach names", ({ text, parsed }) => {
-    expect(worker.id.parse(text)).toMatchObject(parsed);
-    expect(filesystem.id.parse(text)).toMatchObject(parsed);
+    { name: "a pool and a name", parsed: { id: "decomp/run-12-compile", reach: "decomp", parts: { pool: "decomp", name: "run-12-compile" } } },
+    { name: "one character each", parsed: { id: "a/b", reach: "a", parts: { pool: "a", name: "b" } } },
+  ])("$name parse into the pool the reach names", ({ parsed }) => {
+    expect(worker.id.parseId(parsed.id)).toEqual(Option.some(parsed));
+    expect(filesystem.id.parseId(parsed.id)).toEqual(Option.some(parsed));
   });
 
   test.each([
@@ -30,8 +36,8 @@ describe("worker and filesystem ids", () => {
     { name: "41 characters", text: `decomp/${"a".repeat(41)}` },
     { name: "every resource", text: "decomp/*" },
   ])("$name is refused", ({ text }) => {
-    expect(worker.id.parse(text)).toBeNull();
-    expect(filesystem.id.parse(text)).toBeNull();
+    expect(worker.id.parseId(text)).toEqual(Option.none());
+    expect(filesystem.id.parseId(text)).toEqual(Option.none());
   });
 });
 
@@ -42,14 +48,14 @@ const workerSpec = {
 
 describe("where a resource is created", () => {
   test("a grant of run on a pool lets its holder start workers there", () => {
-    const place = worker.createdIn.read(workerSpec);
-    expect(place).toMatchObject({ id: "decomp", reach: "decomp" });
-    expect(worker.createdIn.write(workerSpec, place!)).toEqual(workerSpec);
+    expect(worker.createdIn.readId(workerSpec)).toEqual(Option.some(pool));
+    expect(worker.createdIn.write(workerSpec, pool)).toEqual(workerSpec);
   });
 
   test("a filesystem is made at its own id", () => {
     const spec = { pool: "decomp", name: "compiler-cache", sizeGib: 50, region: "atl1" };
-    expect(filesystem.createdIn.read(spec)).toMatchObject({ id: "decomp/compiler-cache", reach: "decomp" });
+    const parsed = { id: "decomp/compiler-cache", reach: "decomp", parts: { pool: "decomp", name: "compiler-cache" } };
+    expect(filesystem.createdIn.readId(spec)).toEqual(Option.some(parsed));
   });
 });
 
@@ -57,12 +63,11 @@ describe("workers bound to one pool", () => {
   test("all three bound operations require run on the creation pool alone", () => {
     expect(Object.keys(worker.operations).sort()).toEqual(["createBound", "getBound", "removeBound"]);
     for (const operation of Object.values(worker.operations)) {
-      expect(operation).toMatchObject({ requires: "run", authorizeAt: "createdIn" });
-      expect(operation).not.toHaveProperty("idArguments");
+      expect(operation).toMatchObject({ requires: "run", authorizeOn: "createdIn", idArguments: [] });
     }
-    expect(worker.createdIn.id.parse("decomp")).toMatchObject({ id: "decomp" });
-    expect(worker.createdIn.id.parse("decomp/run-1")).toBeNull();
-    expect(worker.createdIn.id.parse("*")).toBeNull();
+    expect(worker.createdIn.id.parseId("decomp")).toEqual(Option.some(pool));
+    expect(worker.createdIn.id.parseId("decomp/run-1")).toEqual(Option.none());
+    expect(worker.createdIn.id.parseId("*")).toEqual(Option.none());
     expect(worker.operations.createBound.args.spec).toBe(worker.spec);
     expect(filesystem.operations).toEqual({});
   });
@@ -104,8 +109,7 @@ describe("worker filesystem mounts", () => {
     const cache = { filesystem: "decomp/cache", path: "/cache" };
     const outputs = { filesystem: "decomp/outputs", path: "/outputs", readOnly: false };
     const spec = { ...workerSpec, filesystems: [{ ...inputs }, cache, { ...outputs }] };
-    const place = worker.createdIn.read(spec);
-    expect(worker.createdIn.write(spec, place!).filesystems).toEqual([
+    expect(worker.createdIn.write(spec, pool).filesystems).toEqual([
       inputs, { ...cache, readOnly: false }, outputs,
     ]);
   });
@@ -132,39 +136,73 @@ describe("permissions", () => {
 });
 
 describe("jive-abstract-resource-provider contract validation", () => {
-  test("extractResourceProviderManifest discovers compute as the single provider export", () => {
-    const extracted = extractResourceProviderManifest({
-      packageName: "jive-resource-provider-compute",
-      entry: providerModule,
-    });
-    expect(Result.isSuccess(extracted)).toBe(true);
-    if (Result.isFailure(extracted)) return;
+  const source = { packageName: "jive-resource-provider-compute", maybeConfiguredKind: Option.none() };
 
-    const manifest = extracted.success;
+  test("extractResourceProviderManifest discovers compute as the single provider export", () => {
+    const manifest = Result.getOrThrow(extractResourceProviderManifest({ ...source, entry: providerModule }));
     expect(manifest.kind).toBe("compute");
     expect(manifest.exportName).toBe("compute");
-    expect(manifest.resourceTypes.map((rt) => rt.name)).toEqual(["worker", "filesystem"]);
-    expect(manifest.resourceTypes.map((rt) => rt.module)).toEqual(["workers", "filesystems"]);
-    expect(manifest.resourceTypes[0]!.operations.map((op) => ({
-      name: op.name,
-      requires: op.requires,
-      authorizeAt: op.authorizeAt,
-    }))).toEqual([
-      { name: "createBound", requires: "run", authorizeAt: "createdIn" },
-      { name: "getBound", requires: "run", authorizeAt: "createdIn" },
-      { name: "removeBound", requires: "run", authorizeAt: "createdIn" },
+    expect(manifest.resourceTypes.map(({ name, module, idParts }) => ({ name, module, idParts }))).toEqual([
+      { name: "worker", module: "workers", idParts: Option.some(["pool", "name"]) },
+      { name: "filesystem", module: "filesystems", idParts: Option.some(["pool", "name"]) },
     ]);
-    expect(() =>
-      Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(manifest),
-    ).not.toThrow();
+    const operations = manifest.resourceTypes.flatMap(({ operations }) => operations);
+    expect(operations.map(({ name, requires, authorizeAt }) => ({ name, requires, authorizeAt }))).toEqual([
+      { name: "createBound", requires: "run", authorizeAt: Option.some("createdIn") },
+      { name: "getBound", requires: "run", authorizeAt: Option.some("createdIn") },
+      { name: "removeBound", requires: "run", authorizeAt: Option.some("createdIn") },
+    ]);
+
+    const published = Schema.encodeSync(ResourceProviderManifestSchema)(manifest);
+    expect(Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(published)).toEqual(manifest);
   });
 
   test("validateResourceProvider succeeds directly on compute", () => {
-    const validated = validateResourceProvider({
-      provider: compute,
-      exportName: "compute",
-      packageName: "jive-resource-provider-compute",
-    });
+    const validated = validateResourceProvider({ ...source, provider: compute, exportName: "compute" });
     expect(Result.isSuccess(validated)).toBe(true);
+  });
+});
+
+describe("what a grant on a pool, a worker or a filesystem is checked against", () => {
+  const cache = { id: "decomp/cache", reach: "decomp", parts: { pool: "decomp", name: "cache" } };
+  const filesystemSpec = { pool: "decomp", name: "cache", sizeGib: 50, region: "atl1" };
+  const badNames = ["", "*", "..", "Decomp", "-decomp", "decomp-", "de.comp", "de comp", "decomp/run", "a".repeat(41)];
+
+  test("the parts of an id give the same id back", () => {
+    expect(worker.id.parseId("decomp/cache")).toEqual(Option.some(cache));
+    expect(worker.id.fromParts(cache.parts)).toEqual(Option.some(cache));
+    expect(filesystem.id.fromParts(cache.parts)).toEqual(Option.some(cache));
+  });
+
+  test("a pool or a name no resource can have is refused, wherever it says which one is meant", () => {
+    for (const name of badNames) {
+      expect(worker.id.fromParts({ pool: name, name: "run" })).toEqual(Option.none());
+      expect(worker.id.fromParts({ pool: "decomp", name })).toEqual(Option.none());
+      expect(worker.createdIn.readId({ ...workerSpec, pool: name })).toEqual(Option.none());
+      expect(placeListed(worker.listedIn).readId({ pool: name })).toEqual(Option.none());
+      expect(filesystem.createdIn.readId({ ...filesystemSpec, pool: name })).toEqual(Option.none());
+      expect(filesystem.createdIn.readId({ ...filesystemSpec, name })).toEqual(Option.none());
+      expect(placeListed(filesystem.listedIn).readId({ pool: name })).toEqual(Option.none());
+    }
+  });
+
+  test("a worker is started in, and workers and filesystems are listed under, the pool that was checked", () => {
+    expect(worker.createdIn.write({ ...workerSpec, pool: "other" }, pool)).toEqual(workerSpec);
+    for (const listedIn of [placeListed(worker.listedIn), placeListed(filesystem.listedIn)]) {
+      expect(listedIn.id).toBe(worker.createdIn.id);
+      expect(listedIn.readId({ pool: "decomp" })).toEqual(Option.some(pool));
+      expect(listedIn.write({ pool: "other" }, pool)).toEqual({ pool: "decomp" });
+    }
+  });
+
+  test("a filesystem is made at the id that was checked", () => {
+    expect(filesystem.createdIn.id).toBe(filesystem.id);
+    expect(filesystem.createdIn.readId(filesystemSpec)).toEqual(Option.some(cache));
+    expect(filesystem.createdIn.write({ ...filesystemSpec, pool: "other", name: "other" }, cache)).toEqual(filesystemSpec);
+  });
+
+  test("no change gives a worker or a filesystem another id", () => {
+    expect(worker.idAfterChanges(cache, {})).toBe("unchanged");
+    expect(filesystem.idAfterChanges(cache, { sizeGib: 100 })).toBe("unchanged");
   });
 });

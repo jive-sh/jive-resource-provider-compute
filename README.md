@@ -37,7 +37,7 @@ Workers and filesystems have IDs of the form `<pool>/<name>` (lowercase letters,
 
 A workflow declares one `worker` resource with the `run` permission. The organization binds it to one named pool,
 such as `build`. The launcher derives the caller, connection and pool ID from that installed binding internally.
-All three operations check `run` on the same pool (`authorizeAt: "createdIn"`).
+All three operations check `run` on the same pool (`authorizeOn: "createdIn"`).
 
 1. `workers.createBound` takes the pool as `id` and the usual worker `spec`. The connector checks that `spec.pool`
    matches the binding and records who created the worker.

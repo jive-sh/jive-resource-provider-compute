@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import {
-  defineResourceProvider, defineResourceType, ensuredOf, missing, personNeeded, refused, segmentedId,
-  type OperationDefinition, type ProviderComponentApi,
+  defineResourceProvider, defineResourceType, ensuredOf, missing, OPERATION_DEFAULTS, personNeeded, refused, segmentedId,
+  type ComponentName, type OperationDefinition, type ProviderComponentApi,
 } from "jive-abstract-resource-provider";
 
 /** Pools, workers and filesystems share the same naming rules. */
@@ -75,9 +75,10 @@ const workerResource = v.object({
 });
 
 const runInPool = {
+  ...OPERATION_DEFAULTS,
   requires: "run",
-  authorizeAt: "createdIn",
-} as const satisfies Pick<OperationDefinition, "requires" | "authorizeAt">;
+  authorizeOn: "createdIn",
+} as const satisfies Omit<OperationDefinition, "args" | "returns">;
 
 // The connector checks ownership of this worker. A second grant on the worker would defeat the pool binding.
 const workerTarget = { worker: workerResource.fields.id };
@@ -101,19 +102,19 @@ export const compute = defineResourceProvider({
       id: pooledId,
       createdIn: {
         id: poolId,
-        read: ({ pool }) => poolId.ofParts({ pool }),
+        readId: ({ pool }) => poolId.fromParts({ pool }),
         write: (spec, { parts }) => ({
           ...spec,
-          pool: parts["pool"]!,
+          pool: parts.pool,
           filesystems: spec.filesystems.map(({ readOnly = false, ...mount }) => ({ ...mount, readOnly })),
         }),
       },
       listedIn: {
         id: poolId,
-        read: ({ pool }) => poolId.ofParts({ pool }),
-        write: (parent, { parts }) => ({ ...parent, pool: parts["pool"]! }),
+        readId: ({ pool }) => poolId.fromParts({ pool }),
+        write: (parent, { parts }) => ({ ...parent, pool: parts.pool }),
       },
-      idAfter: () => "unchanged",
+      idAfterChanges: () => "unchanged",
       permissions: ["run", "administer"],
       requires: { create: "run", get: "run", list: "administer", update: "administer", remove: "run" },
       operations: {
@@ -153,15 +154,15 @@ export const compute = defineResourceProvider({
       id: pooledId,
       createdIn: {
         id: pooledId,
-        read: ({ pool, name }) => pooledId.ofParts({ pool, name }),
-        write: (spec, { parts }) => ({ ...spec, pool: parts["pool"]!, name: parts["name"]! }),
+        readId: ({ pool, name }) => pooledId.fromParts({ pool, name }),
+        write: (spec, { parts }) => ({ ...spec, pool: parts.pool, name: parts.name }),
       },
       listedIn: {
         id: poolId,
-        read: ({ pool }) => poolId.ofParts({ pool }),
-        write: (parent, { parts }) => ({ ...parent, pool: parts["pool"]! }),
+        readId: ({ pool }) => poolId.fromParts({ pool }),
+        write: (parent, { parts }) => ({ ...parent, pool: parts.pool }),
       },
-      idAfter: () => "unchanged",
+      idAfterChanges: () => "unchanged",
       permissions: ["mount", "administer"],
       requires: { create: "administer", get: "mount", list: "administer", update: "administer", remove: "administer" },
       operations: {},
@@ -170,4 +171,4 @@ export const compute = defineResourceProvider({
 });
 
 /** The functions a compute connector exposes, as the build checks them. */
-export type ComputeComponentApi<Name extends string | undefined = string | undefined> = ProviderComponentApi<typeof compute, Name>;
+export type ComputeComponentApi<Name extends ComponentName = ComponentName> = ProviderComponentApi<typeof compute, Name>;
