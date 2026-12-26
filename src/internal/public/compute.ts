@@ -1,8 +1,8 @@
 import { v } from "convex/values";
 import {
-  defineProvider, defineResourceType, ensuredOf, missing, personNeeded, refused, segmentedId,
+  defineResourceProvider, defineResourceType, ensuredOf, missing, personNeeded, refused, segmentedId,
   type OperationDefinition, type ProviderComponentApi,
-} from "jive-abstract-connector";
+} from "jive-abstract-resource-provider";
 
 /** Pools, workers and filesystems share the same naming rules. */
 const NAME = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -87,7 +87,7 @@ const workerTarget = { worker: workerResource.fields.id };
  * The connector removes a worker's machine when its task ends, fails or runs past its deadline.
  * Calling `remove` stops it immediately. The result stays readable through `get` after the machine is gone.
  */
-export const compute = defineProvider({
+export const compute = defineResourceProvider({
   kind: "compute",
   resourceTypes: {
     worker: defineResourceType({

@@ -1,4 +1,4 @@
-# jive-abstract-resource-provider-compute
+# jive-resource-provider-compute
 
 The Jive compute provider defines how workflows run tasks and share files across compute systems. Each worker runs
 one task on its own machine. Workers can mount the same filesystem, so they can share inputs without copying them
@@ -17,10 +17,11 @@ Set `filesystems` in the worker spec to an array like this one.
 Each entry names a filesystem on the worker's connection and a path inside its container. Omit `readOnly` or set it
 to `false` for read-write access. Use `filesystems: []` when the worker needs no mounts.
 
-This package is a library with no sign-in and no CLI. Signing in, the gate that checks every call, and the
-`jive-connector` CLI that builds a connector belong to
-[jive-abstract-connector](https://github.com/jive-sh/jive-abstract-connector), which defines `defineProvider` and
-`defineConnector`. The definition is in `src/internal/public/compute.ts`.
+This package extends [`jive-abstract-resource-provider`](https://www.npmjs.com/package/jive-abstract-resource-provider),
+which provides `defineResourceProvider`, `defineResourceType`, `segmentedId`, and the `jive-resource-provider` CLI.
+Signing in, the gate that checks every call, and `defineConnector` belong to
+[`jive-abstract-connector`](https://github.com/jive-sh/jive-abstract-connector). The definition is in
+`src/internal/public/compute.ts`.
 
 ## Resource types
 
@@ -79,7 +80,7 @@ A connector lists this provider with every other provider its account offers, un
 
 ```ts
 import { defineConnector } from "jive-abstract-connector";
-import { compute } from "jive-abstract-resource-provider-compute";
+import { compute } from "jive-resource-provider-compute";
 
 export const connector = defineConnector({ providers: [compute], system });
 ```
@@ -87,3 +88,13 @@ export const connector = defineConnector({ providers: [compute], system });
 The component implements `ComputeComponentApi` through its `connection`, `workers` and `filesystems` modules.
 The connector's build checks their functions against that type. The connector must check `mount` on each filesystem
 before mounting it and enforce each mount's access mode. A worker's `run` grant alone gives no filesystem access.
+
+## Developing
+
+```sh
+bun install
+bun run jive:cicd:get-config
+bun run jive:cicd:build
+bun run jive:cicd:audit
+bun run validate
+```

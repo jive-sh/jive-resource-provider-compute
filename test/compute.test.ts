@@ -1,5 +1,12 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
+import { Result, Schema } from "effect";
+import {
+  extractResourceProviderManifest,
+  ResourceProviderManifestSchema,
+  validateResourceProvider,
+} from "jive-abstract-resource-provider";
+import * as providerModule from "../src/index";
 import { compute, type ComputeComponentApi } from "../src/index";
 
 const { worker, filesystem } = compute.resourceTypes;
@@ -121,5 +128,43 @@ describe("permissions", () => {
     expect(worker.requires).toEqual({
       create: "run", get: "run", list: "administer", update: "administer", remove: "run",
     });
+  });
+});
+
+describe("jive-abstract-resource-provider contract validation", () => {
+  test("extractResourceProviderManifest discovers compute as the single provider export", () => {
+    const extracted = extractResourceProviderManifest({
+      packageName: "jive-resource-provider-compute",
+      entry: providerModule,
+    });
+    expect(Result.isSuccess(extracted)).toBe(true);
+    if (Result.isFailure(extracted)) return;
+
+    const manifest = extracted.success;
+    expect(manifest.kind).toBe("compute");
+    expect(manifest.exportName).toBe("compute");
+    expect(manifest.resourceTypes.map((rt) => rt.name)).toEqual(["worker", "filesystem"]);
+    expect(manifest.resourceTypes.map((rt) => rt.module)).toEqual(["workers", "filesystems"]);
+    expect(manifest.resourceTypes[0]!.operations.map((op) => ({
+      name: op.name,
+      requires: op.requires,
+      authorizeAt: op.authorizeAt,
+    }))).toEqual([
+      { name: "createBound", requires: "run", authorizeAt: "createdIn" },
+      { name: "getBound", requires: "run", authorizeAt: "createdIn" },
+      { name: "removeBound", requires: "run", authorizeAt: "createdIn" },
+    ]);
+    expect(() =>
+      Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(manifest),
+    ).not.toThrow();
+  });
+
+  test("validateResourceProvider succeeds directly on compute", () => {
+    const validated = validateResourceProvider({
+      provider: compute,
+      exportName: "compute",
+      packageName: "jive-resource-provider-compute",
+    });
+    expect(Result.isSuccess(validated)).toBe(true);
   });
 });
