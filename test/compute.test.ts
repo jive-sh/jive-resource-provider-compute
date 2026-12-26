@@ -1,11 +1,7 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Option, Result, Schema } from "effect";
-import {
-  extractResourceProviderManifest,
-  ResourceProviderManifestSchema,
-  validateResourceProvider,
-} from "jive-abstract-resource-provider";
+import { extractResourceProviderManifest, ResourceProviderManifestSchema, validateResourceProvider } from "jive-abstract-resource-provider";
 import * as providerModule from "../src/index";
 import { compute, type ComputeComponentApi } from "../src/index";
 
@@ -42,8 +38,16 @@ describe("worker and filesystem ids", () => {
 });
 
 const workerSpec = {
-  pool: "decomp", name: "run-1", image: "ghcr.io/acme/step:1", command: [], environment: {}, cpus: 4, memoryGib: 8,
-  filesystems: [], network: { kind: "none" as const }, timeoutSeconds: 600,
+  pool: "decomp",
+  name: "run-1",
+  image: "ghcr.io/acme/step:1",
+  command: [],
+  environment: {},
+  cpus: 4,
+  memoryGib: 8,
+  filesystems: [],
+  network: { kind: "none" as const },
+  timeoutSeconds: 600,
 };
 
 describe("where a resource is created", () => {
@@ -77,7 +81,10 @@ describe("workers bound to one pool", () => {
     type Caller = { holder: string; organization: string };
     type Target = { connection: string; caller: Caller; id: string; worker: string };
     expectTypeOf<FunctionArgs<Workers["createBound"]>>().toEqualTypeOf<{
-      connection: string; caller: Caller; id: string; spec: FunctionArgs<Workers["create"]>["spec"];
+      connection: string;
+      caller: Caller;
+      id: string;
+      spec: FunctionArgs<Workers["create"]>["spec"];
     }>();
     expectTypeOf<FunctionArgs<Workers["getBound"]>>().toEqualTypeOf<Target>();
     expectTypeOf<FunctionArgs<Workers["removeBound"]>>().toEqualTypeOf<Target>();
@@ -109,28 +116,37 @@ describe("worker filesystem mounts", () => {
     const cache = { filesystem: "decomp/cache", path: "/cache" };
     const outputs = { filesystem: "decomp/outputs", path: "/outputs", readOnly: false };
     const spec = { ...workerSpec, filesystems: [{ ...inputs }, cache, { ...outputs }] };
-    expect(worker.createdIn.write(spec, pool).filesystems).toEqual([
-      inputs, { ...cache, readOnly: false }, outputs,
-    ]);
+    expect(worker.createdIn.write(spec, pool).filesystems).toEqual([inputs, { ...cache, readOnly: false }, outputs]);
   });
 });
 
 describe("permissions", () => {
-  test.each([{ type: worker, name: "worker" }, { type: filesystem, name: "filesystem" }])("every function of a $name needs a permission it declares", ({ type }) => {
+  test.each([
+    { type: worker, name: "worker" },
+    { type: filesystem, name: "filesystem" },
+  ])("every function of a $name needs a permission it declares", ({ type }) => {
     for (const permission of Object.values(type.requires)) expect(type.permissions).toContain(permission);
   });
 
   test("only get requires mount on a filesystem", () => {
     expect(filesystem.permissions).toEqual(["mount", "administer"]);
     expect(filesystem.requires).toEqual({
-      create: "administer", get: "mount", list: "administer", update: "administer", remove: "administer",
+      create: "administer",
+      get: "mount",
+      list: "administer",
+      update: "administer",
+      remove: "administer",
     });
   });
 
   test("running a worker never needs administering the pool, and listing does", () => {
     expect(worker.permissions).toEqual(["run", "administer"]);
     expect(worker.requires).toEqual({
-      create: "run", get: "run", list: "administer", update: "administer", remove: "run",
+      create: "run",
+      get: "run",
+      list: "administer",
+      update: "administer",
+      remove: "run",
     });
   });
 });

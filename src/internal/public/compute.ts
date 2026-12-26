@@ -1,7 +1,16 @@
 import { v } from "convex/values";
 import {
-  defineResourceProvider, defineResourceType, ensuredOf, missing, OPERATION_DEFAULTS, personNeeded, refused, segmentedId,
-  type ComponentName, type OperationDefinition, type ProviderComponentApi,
+  defineResourceProvider,
+  defineResourceType,
+  ensuredOf,
+  missing,
+  OPERATION_DEFAULTS,
+  personNeeded,
+  refused,
+  segmentedId,
+  type ComponentName,
+  type OperationDefinition,
+  type ProviderComponentApi,
 } from "jive-abstract-resource-provider";
 
 /** Pools, workers and filesystems share the same naming rules. */
@@ -11,7 +20,14 @@ const NAME = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
  * Workers and filesystems are named `<pool>/<name>`. The pool is what a connection's reach names (an organization's
  * workflows, say), so an organization connects its compute account once and grants each workflow the pools it uses.
  */
-const pooledId = segmentedId({ parts: [{ name: "pool", allowed: NAME }, { name: "name", allowed: NAME }], ignoresCase: false, reach: "pool" });
+const pooledId = segmentedId({
+  parts: [
+    { name: "pool", allowed: NAME },
+    { name: "name", allowed: NAME },
+  ],
+  ignoresCase: false,
+  reach: "pool",
+});
 const poolId = segmentedId({ parts: [{ name: "pool", allowed: NAME }], ignoresCase: false, reach: "pool" });
 
 /**
@@ -26,13 +42,7 @@ export const network = v.union(
 );
 
 /** How a worker ended, or that it hasn't. */
-export const workerState = v.union(
-  v.literal("starting"),
-  v.literal("running"),
-  v.literal("succeeded"),
-  v.literal("failed"),
-  v.literal("timedOut"),
-);
+export const workerState = v.union(v.literal("starting"), v.literal("running"), v.literal("succeeded"), v.literal("failed"), v.literal("timedOut"));
 
 const workerSpec = v.object({
   pool: v.string(),
@@ -46,11 +56,13 @@ const workerSpec = v.object({
   cpus: v.number(),
   memoryGib: v.number(),
   /** Mount a filesystem from the same connection by its `<pool>/<name>` id. Omit `readOnly` for read-write access. */
-  filesystems: v.array(v.object({
-    filesystem: v.string(),
-    path: v.string(),
-    readOnly: v.optional(v.boolean()),
-  })),
+  filesystems: v.array(
+    v.object({
+      filesystem: v.string(),
+      path: v.string(),
+      readOnly: v.optional(v.boolean()),
+    }),
+  ),
   network,
   /** From when `create` is answered: past it the task is stopped, its machine removed, and it ends `timedOut`. */
   timeoutSeconds: v.number(),
