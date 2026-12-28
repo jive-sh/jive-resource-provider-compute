@@ -64,14 +64,20 @@ const workerSpec = v.object({
     }),
   ),
   network,
-  /** From when `create` is answered: past it the task is stopped, its machine removed, and it ends `timedOut`. */
-  timeoutSeconds: v.number(),
+  /**
+   * Optional time limit in seconds from when `create` is answered. When set, the container is stopped, its machine is
+   * removed, and the worker ends `timedOut` once the deadline passes. When omitted, the worker runs persistently until
+   * its container exits or `remove` is called.
+   */
+  timeoutSeconds: v.optional(v.number()),
 });
 
 const workerResource = v.object({
   id: v.string(),
   pool: v.string(),
   name: v.string(),
+  /** The container image the worker is configured to run; omitted on records written before image tracking. */
+  image: v.optional(v.string()),
   state: workerState,
   /** The container's exit code; null until it has exited, and for a worker that timed out. */
   exitCode: v.union(v.number(), v.null()),
@@ -96,9 +102,10 @@ const runInPool = {
 const workerTarget = { worker: workerResource.fields.id };
 
 /**
- * Compute provides workers that each run one task from a container image and filesystems they can share.
- * The connector removes a worker's machine when its task ends, fails or runs past its deadline.
- * Calling `remove` stops it immediately. The result stays readable through `get` after the machine is gone.
+ * Compute provides workers that run a container image on a dedicated machine and filesystems they can share.
+ * Workers with `timeoutSeconds` omitted stay running persistently until their container exits or `remove` is called,
+ * and can update their container `image`, `command` or `environment` in place. Workers with `timeoutSeconds` set are
+ * stopped and removed once their deadline passes. The result stays readable through `get` after the machine is gone.
  */
 export const compute = defineResourceProvider({
   kind: "compute",
@@ -106,10 +113,17 @@ export const compute = defineResourceProvider({
     worker: defineResourceType({
       module: "workers",
       label: "Workers",
-      description: "Machines that each run one task from a container image",
+      description: "Dedicated machines that run a container image persistently or with an optional timeout",
       spec: workerSpec,
       resource: workerResource,
-      changes: v.object({}),
+      changes: v.object({
+        /** Replace the container image the worker runs. */
+        image: v.optional(v.string()),
+        /** Replace the container command; pass `[]` to use the image's own command. */
+        command: v.optional(v.array(v.string())),
+        /** Replace the container environment variables. */
+        environment: v.optional(v.record(v.string(), v.string())),
+      }),
       parent: v.object({ pool: v.string() }),
       id: pooledId,
       createdIn: {

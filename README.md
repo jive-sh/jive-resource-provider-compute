@@ -1,21 +1,33 @@
 # jive-resource-provider-compute
 
-The Jive compute provider defines how workflows run tasks and share files across compute systems. Each worker runs
-one task on its own machine. Workers can mount the same filesystem, so they can share inputs without copying them
+The Jive compute provider defines how workflows and operators run container images on dedicated machines and share
+files across compute systems. A worker can run persistently as a warm VM until removed, or run one bounded task with
+an optional timeout. Workers can mount the same filesystem, so they can share inputs and caches without copying files
 to each machine.
 
-For example, a workflow can give each compiler read-only access to source files and let it write to a shared cache.
-Set `filesystems` in the worker spec to an array like this one.
+For example, a warm worker can mount shared sources read-only and a shared cache read-write, omitting `timeoutSeconds`
+so the machine stays up until explicitly removed:
 
 ```ts
-[
-  { filesystem: "build/sources", path: "/src", readOnly: true },
-  { filesystem: "build/cache", path: "/cache" },
-]
+const spec = {
+  pool: "build",
+  name: "warm-1",
+  image: "ghcr.io/acme/worker:1.0.0",
+  command: [],
+  environment: {},
+  cpus: 4,
+  memoryGib: 8,
+  filesystems: [
+    { filesystem: "build/sources", path: "/src", readOnly: true },
+    { filesystem: "build/cache", path: "/cache" },
+  ],
+  network: { kind: "internet" },
+};
 ```
 
-Each entry names a filesystem on the worker's connection and a path inside its container. Omit `readOnly` or set it
-to `false` for read-write access. Use `filesystems: []` when the worker needs no mounts.
+Each entry in `filesystems` names a filesystem on the worker's connection and an absolute path inside its container.
+Omit `readOnly` or set it to `false` for read-write access; set `readOnly: true` for a read-only mount. Use
+`filesystems: []` when the worker needs no mounts.
 
 This package extends [`jive-abstract-resource-provider`](https://www.npmjs.com/package/jive-abstract-resource-provider),
 which provides `defineResourceProvider`, `defineResourceType`, `segmentedId`, and the `jive-resource-provider` CLI.
@@ -27,7 +39,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
-| `worker` | Workers | `workers` | One machine running a task from a container image with its filesystem mounts and network access | `run` (create, get, remove and their bound variants), `administer` (list, update) |
+| `worker` | Workers | `workers` | One machine running a container image—persistently or with an optional timeout—with its filesystem mounts and network access | `run` (create, get, remove and their bound variants), `administer` (list, update) |
 | `filesystem` | Filesystems | `filesystems` | Shared files that persist after workers exit | `mount` (get), `administer` (create, list, update, remove) |
 
 Workers and filesystems have IDs of the form `<pool>/<name>` (lowercase letters, digits and inner dashes, at most
@@ -48,31 +60,53 @@ Before reading or removing a worker, the connector checks that it belongs to tha
 the caller created it. Sharing a pool gives callers no access to each other's workers. The connector runs cleanup
 without creating per-worker grants. Each bound operation returns the same results as its standard counterpart.
 
-Operators and CI can still use `workers.create` with `run` on the pool and `workers.get` and `workers.remove`
-with `run` on the exact worker ID.
+Operators and CI can still use `workers.create` with `run` on the pool, `workers.get` and `workers.remove` with `run`
+on the exact worker ID, and `workers.update` or `workers.list` with `administer`.
 
 ## A worker's life
 
-1. `create` starts the machine from the spec: its `image` and `command`, `environment`, the least `cpus` and
-   `memoryGib` it needs, its `filesystems`, its `network` (`none`, `addresses` with optional ports, or `internet`) and its
-   `timeoutSeconds`. It answers `inProgress` while the machine starts.
-2. `get` answers the worker's `state` (`starting`, `running`, `succeeded`, `failed` or `timedOut`). Once the container
-   exits it also answers the container's `exitCode` and the end of what the task printed (`output`, at most 64 KiB).
-   The `machines` count drops to 0 once the connector removes the worker's machine. A count above 0 after the worker
-   ends means a machine is still running.
-3. Once a worker has ended, by exiting, by failing to start or by passing its deadline, its machine is removed. The
-   connector does this whoever asks, and `get` keeps answering the result. `remove` removes the machine at once.
+1. `create` starts the machine from the spec: its `image`, `command`, `environment`, the least `cpus` and `memoryGib`
+   it needs, its `filesystems`, its `network` (`none`, `addresses` with optional ports, or `internet`), and an optional
+   `timeoutSeconds`. It answers `inProgress` while the machine starts, or `ready` once created.
+   - **Persistent warm VM (omit `timeoutSeconds`):** The machine and container run without a timeout expiry until the
+     container exits on its own or `remove` is called.
+   - **Bounded one-shot worker (set `timeoutSeconds`):** Past the deadline, the container is stopped, its machine is
+     removed, and the worker ends `timedOut`.
+2. `get` answers the worker's `state` (`starting`, `running`, `succeeded`, `failed` or `timedOut`) and its current
+   `image`. Once the container exits it also answers the container's `exitCode` and the end of what it printed
+   (`output`, at most 64 KiB). The `machines` count drops to 0 once the connector removes the worker's machine. A count
+   above 0 after the worker ends means a machine is still running.
+3. `update` rolls an active worker in place to a new `image`, `command`, or `environment` while keeping the same
+   worker ID, pool, size, mounts, and network policy:
 
-A connector promises that no machine outlives its worker's deadline by more than the time its own cleanup takes. Its
-README says how it keeps that promise and how it takes the result back.
+   ```ts
+   await workers.update({
+     connection,
+     caller,
+     id: "build/warm-1",
+     changes: { image: "ghcr.io/acme/worker:1.1.0" },
+   });
+   ```
+
+   Updating a worker requires `administer` on the worker ID and never extends an existing `timeoutSeconds` deadline.
+4. Once a worker has ended—by exiting, by failing to start, or (when `timeoutSeconds` was set) by passing its
+   deadline—its machine is removed. The connector does this whoever asks, and `get` keeps answering the result.
+   `remove` stops the worker and removes its machine at once.
+
+For timed workers, a connector promises that no machine outlives its worker's deadline by more than the time its own
+cleanup takes. Its README says how it keeps that promise, how it takes the result back, and how `update` rolls the
+machine.
 
 ## Decisions
 
-- **One task per machine.** A step's sandbox is the machine, so whatever the task does with root inside it never
-  reaches another task. The network a step's kind allows is applied to the whole machine.
-- **Filesystems outlive workers.** An organization creates a filesystem once with `administer`. Removing a worker
-  leaves the filesystem available to other workers.
-- **No `update` of a worker.** A task's machine is never changed while it runs. A different task is a new worker.
+- **One machine per worker.** The sandbox is the machine, so whatever runs with root inside the container never
+  reaches another worker. The network policy is applied to the whole machine.
+- **Persistent by default, bounded on demand.** Warm VMs omit `timeoutSeconds` and stay up without artificial expiry.
+  One-shot jobs still pass `timeoutSeconds` for hard deadline enforcement.
+- **In-place image updates.** Operators with `administer` can update `image`, `command`, or `environment` on a running
+  worker without changing its ID or pool.
+- **Filesystems outlive workers.** An organization creates a filesystem once with `administer`. Removing or updating a
+  worker leaves the filesystem available to other workers.
 
 ## Implementing it
 
@@ -87,7 +121,8 @@ export const connector = defineConnector({ providers: [compute], system });
 
 The component implements `ComputeComponentApi` through its `connection`, `workers` and `filesystems` modules.
 The connector's build checks their functions against that type. The connector must check `mount` on each filesystem
-before mounting it and enforce each mount's access mode. A worker's `run` grant alone gives no filesystem access.
+before mounting it and enforce each mount's access mode on both `create` and `update`. A worker's `run` or `administer`
+grant alone gives no filesystem access.
 
 ## Developing
 

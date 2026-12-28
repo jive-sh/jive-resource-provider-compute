@@ -2,8 +2,8 @@
   "$schema": "./package.schema.json",
   "license": "MIT",
   "name": "jive-resource-provider-compute",
-  "description": "The Jive compute provider defines workers that each run one task on a machine of their own and the filesystems they share. Compute connectors implement its resource types, permissions and functions.",
-  "version": "0.2.1",
+  "description": "The Jive compute provider defines workers that run container images on dedicated machines—either persistently or with an optional timeout—and the filesystems they share. Compute connectors implement its resource types, permissions and functions.",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "jive:cicd:get-config": "jive-resource-provider cicd get-config",

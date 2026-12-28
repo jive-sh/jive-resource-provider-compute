@@ -37,21 +37,29 @@ describe("worker and filesystem ids", () => {
   });
 });
 
-const workerSpec = {
+const persistentWorkerSpec = {
   pool: "decomp",
-  name: "run-1",
-  image: "ghcr.io/acme/step:1",
+  name: "warm-1",
+  image: "ghcr.io/acme/worker:1",
   command: [],
   environment: {},
   cpus: 4,
   memoryGib: 8,
   filesystems: [],
   network: { kind: "none" as const },
+};
+
+const workerSpec = {
+  ...persistentWorkerSpec,
+  name: "run-1",
+  image: "ghcr.io/acme/step:1",
   timeoutSeconds: 600,
 };
 
 describe("where a resource is created", () => {
-  test("a grant of run on a pool lets its holder start workers there", () => {
+  test("a grant of run on a pool lets its holder start persistent and timed workers there", () => {
+    expect(worker.createdIn.readId(persistentWorkerSpec)).toEqual(Option.some(pool));
+    expect(worker.createdIn.write(persistentWorkerSpec, pool)).toEqual(persistentWorkerSpec);
     expect(worker.createdIn.readId(workerSpec)).toEqual(Option.some(pool));
     expect(worker.createdIn.write(workerSpec, pool)).toEqual(workerSpec);
   });
@@ -91,6 +99,22 @@ describe("workers bound to one pool", () => {
     expectTypeOf<FunctionReturnType<Workers["createBound"]>>().toEqualTypeOf<FunctionReturnType<Workers["create"]>>();
     expectTypeOf<FunctionReturnType<Workers["getBound"]>>().toEqualTypeOf<FunctionReturnType<Workers["get"]>>();
     expectTypeOf<FunctionReturnType<Workers["removeBound"]>>().toEqualTypeOf<FunctionReturnType<Workers["remove"]>>();
+  });
+});
+
+describe("worker timeout and in-place updates", () => {
+  test("timeoutSeconds is optional on worker spec so persistent workers run without expiry", () => {
+    expect(worker.spec.fields.timeoutSeconds).toMatchObject({ kind: "float64", isOptional: "optional" });
+    expect(worker.resource.fields.image).toMatchObject({ kind: "string", isOptional: "optional" });
+  });
+
+  test("worker changes accept optional image, command and environment", () => {
+    expect(Object.keys(worker.changes.fields).sort()).toEqual(["command", "environment", "image"]);
+    expect(worker.changes.fields).toMatchObject({
+      image: { kind: "string", isOptional: "optional" },
+      command: { kind: "array", isOptional: "optional" },
+      environment: { kind: "record", isOptional: "optional" },
+    });
   });
 });
 
@@ -219,6 +243,7 @@ describe("what a grant on a pool, a worker or a filesystem is checked against", 
 
   test("no change gives a worker or a filesystem another id", () => {
     expect(worker.idAfterChanges(cache, {})).toBe("unchanged");
+    expect(worker.idAfterChanges(cache, { image: "ghcr.io/acme/worker:2", command: ["serve"], environment: { MODE: "warm" } })).toBe("unchanged");
     expect(filesystem.idAfterChanges(cache, { sizeGib: 100 })).toBe("unchanged");
   });
 });
