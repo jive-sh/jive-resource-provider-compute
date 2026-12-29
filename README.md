@@ -132,7 +132,7 @@ must refuse the mount when the `<pool>/<name>` it names is now another share. `a
 
 ```sh
 bun install
-bun run jive:cicd:get-config
+bun run jive:cicd:build:plan
 bun run jive:cicd:build
 bun run jive:cicd:audit
 bun run validate
