@@ -124,6 +124,10 @@ The connector's build checks their functions against that type. The connector mu
 before mounting it and enforce each mount's access mode on both `create` and `update`. A worker's `run` or `administer`
 grant alone gives no filesystem access.
 
+A filesystem's `mount` grants may be pinned to the share's immutable id (`pinnedPermissions: ["mount"]`, 0.4.0): when an
+organization binds a workflow's filesystem with that id, the workflow platform pins the `mount` grant to it, and the connector
+must refuse the mount when the `<pool>/<name>` it names is now another share. `administer` grants stay on the name.
+
 ## Developing
 
 ```sh

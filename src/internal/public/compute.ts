@@ -190,6 +190,8 @@ export const compute = defineResourceProvider({
       },
       idAfterChanges: () => "unchanged",
       permissions: ["mount", "administer"],
+      // A mount names the share by `<pool>/<name>`, which another share can be given later, so it is pinned to the share's id.
+      pinnedPermissions: ["mount"],
       requires: { create: "administer", get: "mount", list: "administer", update: "administer", remove: "administer" },
       operations: {},
     }),

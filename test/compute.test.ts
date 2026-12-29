@@ -163,6 +163,11 @@ describe("permissions", () => {
     });
   });
 
+  test("only a filesystem's mounts are pinned to the share's immutable id", () => {
+    expect(filesystem.pinnedPermissions).toEqual(["mount"]);
+    expect(worker.pinnedPermissions).toEqual([]);
+  });
+
   test("running a worker never needs administering the pool, and listing does", () => {
     expect(worker.permissions).toEqual(["run", "administer"]);
     expect(worker.requires).toEqual({
