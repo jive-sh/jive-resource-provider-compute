@@ -72,7 +72,7 @@ describe("where a resource is created", () => {
 });
 
 describe("workers bound to one pool", () => {
-  test("all three bound operations require run on the creation pool alone", () => {
+  test("all three bound operations require run on the creation pool alone and take an owner", () => {
     expect(Object.keys(worker.operations).sort()).toEqual(["createBound", "getBound", "removeBound"]);
     for (const operation of Object.values(worker.operations)) {
       expect(operation).toMatchObject({ requires: "run", authorizeOn: "createdIn", idArguments: [] });
@@ -80,19 +80,27 @@ describe("workers bound to one pool", () => {
     expect(worker.createdIn.id.parseId("decomp")).toEqual(Option.some(pool));
     expect(worker.createdIn.id.parseId("decomp/run-1")).toEqual(Option.none());
     expect(worker.createdIn.id.parseId("*")).toEqual(Option.none());
+    expect(Object.keys(worker.operations.createBound.args).sort()).toEqual(["owner", "spec"]);
     expect(worker.operations.createBound.args.spec).toBe(worker.spec);
+    expect(worker.operations.createBound.args.owner).toMatchObject({ kind: "string", isOptional: "required" });
+    for (const operation of [worker.operations.getBound, worker.operations.removeBound]) {
+      expect(Object.keys(operation.args).sort()).toEqual(["owner", "worker"]);
+      expect(operation.args.worker).toMatchObject({ kind: "string", isOptional: "required" });
+      expect(operation.args.owner).toMatchObject({ kind: "string", isOptional: "required" });
+    }
     expect(filesystem.operations).toEqual({});
   });
 
-  test("the bound API adds a pool ID to create and a separate worker ID to get and remove", () => {
+  test("the bound API adds a pool ID and owner to create and a separate worker ID and owner to get and remove", () => {
     type Workers = ComputeComponentApi["workers"];
     type Caller = { holder: string; organization: string };
-    type Target = { connection: string; caller: Caller; id: string; worker: string };
+    type Target = { connection: string; caller: Caller; id: string; worker: string; owner: string };
     expectTypeOf<FunctionArgs<Workers["createBound"]>>().toEqualTypeOf<{
       connection: string;
       caller: Caller;
       id: string;
       spec: FunctionArgs<Workers["create"]>["spec"];
+      owner: string;
     }>();
     expectTypeOf<FunctionArgs<Workers["getBound"]>>().toEqualTypeOf<Target>();
     expectTypeOf<FunctionArgs<Workers["removeBound"]>>().toEqualTypeOf<Target>();
@@ -124,20 +132,21 @@ describe("worker filesystem mounts", () => {
     expect(filesystem).toMatchObject({ module: "filesystems", label: "Filesystems" });
   });
 
-  test("the worker requires a list of filesystem ids and paths with an optional read-only flag", () => {
+  test("the worker requires a list of filesystem ids and paths with optional read-only and immutableId fields", () => {
     const mounts = worker.spec.fields.filesystems;
     expect(mounts).toMatchObject({ kind: "array", isOptional: "required" });
-    expect(Object.keys(mounts.element.fields).sort()).toEqual(["filesystem", "path", "readOnly"]);
+    expect(Object.keys(mounts.element.fields).sort()).toEqual(["filesystem", "immutableId", "path", "readOnly"]);
     expect(mounts.element.fields).toMatchObject({
       filesystem: { kind: "string", isOptional: "required" },
       path: { kind: "string", isOptional: "required" },
       readOnly: { kind: "boolean", isOptional: "optional" },
+      immutableId: { kind: "string", isOptional: "optional" },
     });
   });
 
-  test("create defaults each mount to read-write and preserves explicit access modes", () => {
-    const inputs = { filesystem: "decomp/inputs", path: "/inputs", readOnly: true };
-    const cache = { filesystem: "decomp/cache", path: "/cache" };
+  test("create defaults each mount to read-write and preserves explicit access modes and immutable ids", () => {
+    const inputs = { filesystem: "decomp/inputs", path: "/inputs", readOnly: true, immutableId: "vol-inputs-1" };
+    const cache = { filesystem: "decomp/cache", path: "/cache", immutableId: "vol-cache-2" };
     const outputs = { filesystem: "decomp/outputs", path: "/outputs", readOnly: false };
     const spec = { ...workerSpec, filesystems: [{ ...inputs }, cache, { ...outputs }] };
     expect(worker.createdIn.write(spec, pool).filesystems).toEqual([inputs, { ...cache, readOnly: false }, outputs]);

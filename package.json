@@ -3,7 +3,7 @@
   "license": "MIT",
   "name": "jive-resource-provider-compute",
   "description": "The Jive compute provider defines workers that run container images on dedicated machines—either persistently or with an optional timeout—and the filesystems they share. Compute connectors implement its resource types, permissions and functions.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "jive:cicd:build:plan": "jive-resource-provider cicd build-plan",

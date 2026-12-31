@@ -26,8 +26,9 @@ const spec = {
 ```
 
 Each entry in `filesystems` names a filesystem on the worker's connection and an absolute path inside its container.
-Omit `readOnly` or set it to `false` for read-write access; set `readOnly: true` for a read-only mount. Use
-`filesystems: []` when the worker needs no mounts.
+Omit `readOnly` or set it to `false` for read-write access; set `readOnly: true` for a read-only mount. Set optional
+`immutableId` when mounting a bound filesystem so the connector mounts that exact bound volume rather than another
+share later created with the same `<pool>/<name>`. Use `filesystems: []` when the worker needs no mounts.
 
 This package extends [`jive-abstract-resource-provider`](https://www.npmjs.com/package/jive-abstract-resource-provider),
 which provides `defineResourceProvider`, `defineResourceType`, `segmentedId`, and the `jive-resource-provider` CLI.
@@ -49,16 +50,20 @@ Workers and filesystems have IDs of the form `<pool>/<name>` (lowercase letters,
 
 A workflow declares one `worker` resource with the `run` permission. The organization binds it to one named pool,
 such as `build`. The launcher derives the caller, connection and pool ID from that installed binding internally.
-All three operations check `run` on the same pool (`authorizeOn: "createdIn"`).
+All three operations check `run` on the same pool (`authorizeOn: "createdIn"`) and take an `owner` string carrying
+the workflow holder (for example `"workflow:<name>"`).
 
-1. `workers.createBound` takes the pool as `id` and the usual worker `spec`. The connector checks that `spec.pool`
-   matches the binding and records who created the worker.
-2. `workers.getBound` takes the same `id` and the full worker ID as `worker`, for example `build/compile-12`.
-3. `workers.removeBound` takes the same arguments as `workers.getBound` and stops the worker.
+1. `workers.createBound` takes the pool as `id`, the usual worker `spec`, and `owner`. The connector checks that
+   `spec.pool` matches the binding and records `owner` as who owns the worker.
+2. `workers.getBound` takes the same `id`, the full worker ID as `worker` (for example `build/compile-12`), and
+   `owner`.
+3. `workers.removeBound` takes the same arguments as `workers.getBound` (`id`, `worker`, and `owner`) and stops the
+   worker.
 
 Before reading or removing a worker, the connector checks that it belongs to that pool and connection and that
-the caller created it. Sharing a pool gives callers no access to each other's workers. The connector runs cleanup
-without creating per-worker grants. Each bound operation returns the same results as its standard counterpart.
+`owner` matches the recorded owner. Sharing a pool gives workflows no access to each other's workers. The connector
+runs cleanup without creating per-worker grants. Each bound operation returns the same results as its standard
+counterpart.
 
 Operators and CI can still use `workers.create` with `run` on the pool, `workers.get` and `workers.remove` with `run`
 on the exact worker ID, and `workers.update` or `workers.list` with `administer`.
@@ -125,8 +130,9 @@ before mounting it and enforce each mount's access mode on both `create` and `up
 grant alone gives no filesystem access.
 
 A filesystem's `mount` grants may be pinned to the share's immutable id (`pinnedPermissions: ["mount"]`, 0.4.0): when an
-organization binds a workflow's filesystem with that id, the workflow platform pins the `mount` grant to it, and the connector
-must refuse the mount when the `<pool>/<name>` it names is now another share. `administer` grants stay on the name.
+organization binds a workflow's filesystem with that id, the workflow platform pins the `mount` grant to it and passes
+`immutableId` on the worker's `filesystems` mount entry (0.6.0), and the connector must mount that exact bound volume
+and refuse the mount when the `<pool>/<name>` it names is now another share. `administer` grants stay on the name.
 
 ## Developing
 

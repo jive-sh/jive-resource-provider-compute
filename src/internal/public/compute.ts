@@ -55,12 +55,17 @@ const workerSpec = v.object({
   /** The least the machine must have; the connector picks its system's cheapest size that has both. */
   cpus: v.number(),
   memoryGib: v.number(),
-  /** Mount a filesystem from the same connection by its `<pool>/<name>` id. Omit `readOnly` for read-write access. */
+  /**
+   * Mount a filesystem from the same connection by its `<pool>/<name>` id. Omit `readOnly` for read-write access.
+   * When `immutableId` is set, the connector mounts that exact bound volume rather than another share with the same name.
+   */
   filesystems: v.array(
     v.object({
       filesystem: v.string(),
       path: v.string(),
       readOnly: v.optional(v.boolean()),
+      /** Optional immutable ID of the mounted volume so the connector mounts the exact bound volume. */
+      immutableId: v.optional(v.string()),
     }),
   ),
   network,
@@ -98,8 +103,8 @@ const runInPool = {
   authorizeOn: "createdIn",
 } as const satisfies Omit<OperationDefinition, "args" | "returns">;
 
-// The connector checks ownership of this worker. A second grant on the worker would defeat the pool binding.
-const workerTarget = { worker: workerResource.fields.id };
+// The connector checks ownership of this worker against `owner` (e.g. `"workflow:<name>"`). A second grant on the worker would defeat the pool binding.
+const workerTarget = { worker: workerResource.fields.id, owner: v.string() };
 
 /**
  * Compute provides workers that run a container image on a dedicated machine and filesystems they can share.
@@ -154,7 +159,7 @@ export const compute = defineResourceProvider({
       operations: {
         createBound: {
           ...runInPool,
-          args: { spec: workerSpec },
+          args: { spec: workerSpec, owner: v.string() },
           returns: ensuredOf(workerResource),
         },
         getBound: {
