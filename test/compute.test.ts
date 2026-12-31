@@ -178,6 +178,31 @@ describe("permissions", () => {
       remove: "run",
     });
   });
+
+  test("every resource type declares non-empty permissionCapabilities covering all of its permissions", () => {
+    for (const resourceType of Object.values(compute.resourceTypes)) {
+      const capabilities: Readonly<Record<string, ReadonlyArray<string>>> = resourceType.permissionCapabilities;
+      const entries = Object.entries(capabilities);
+      expect(entries.map(([permission]) => permission)).toEqual([...resourceType.permissions]);
+      for (const [, bullets] of entries) {
+        expect(bullets.length).toBeGreaterThan(0);
+        for (const bullet of bullets) expect(bullet.trim().length).toBeGreaterThan(0);
+      }
+    }
+
+    expect(worker.permissionCapabilities).toEqual({
+      run: [
+        "Start persistent or timed container workers in a pool",
+        "Read worker state, exit code, and output",
+        "Stop workers and remove their dedicated machines",
+      ],
+      administer: ["List workers in a pool", "Update a worker's container image, command, or environment in place"],
+    });
+    expect(filesystem.permissionCapabilities).toEqual({
+      mount: ["Mount the filesystem into workers", "Read filesystem size, region, and state"],
+      administer: ["Create and list shared filesystems in a pool", "Grow an existing filesystem's size", "Delete filesystems"],
+    });
+  });
 });
 
 describe("jive-abstract-resource-provider contract validation", () => {
@@ -200,6 +225,15 @@ describe("jive-abstract-resource-provider contract validation", () => {
 
     const published = Schema.encodeSync(ResourceProviderManifestSchema)(manifest);
     expect(Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(published)).toEqual(manifest);
+
+    expect(manifest.resourceTypes.map(({ name, permissionCapabilities }) => ({ name, permissionCapabilities }))).toEqual([
+      { name: "worker", permissionCapabilities: Option.some(worker.permissionCapabilities) },
+      { name: "filesystem", permissionCapabilities: Option.some(filesystem.permissionCapabilities) },
+    ]);
+    expect(published.resourceTypes.map((rt) => ({ name: rt.name, permissionCapabilities: Option.fromUndefinedOr(rt.permissionCapabilities) }))).toEqual([
+      { name: "worker", permissionCapabilities: Option.some(worker.permissionCapabilities) },
+      { name: "filesystem", permissionCapabilities: Option.some(filesystem.permissionCapabilities) },
+    ]);
   });
 
   test("validateResourceProvider succeeds directly on compute", () => {

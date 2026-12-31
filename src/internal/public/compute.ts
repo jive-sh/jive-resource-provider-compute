@@ -142,6 +142,14 @@ export const compute = defineResourceProvider({
       },
       idAfterChanges: () => "unchanged",
       permissions: ["run", "administer"],
+      permissionCapabilities: {
+        run: [
+          "Start persistent or timed container workers in a pool",
+          "Read worker state, exit code, and output",
+          "Stop workers and remove their dedicated machines",
+        ],
+        administer: ["List workers in a pool", "Update a worker's container image, command, or environment in place"],
+      },
       requires: { create: "run", get: "run", list: "administer", update: "administer", remove: "run" },
       operations: {
         createBound: {
@@ -190,6 +198,10 @@ export const compute = defineResourceProvider({
       },
       idAfterChanges: () => "unchanged",
       permissions: ["mount", "administer"],
+      permissionCapabilities: {
+        mount: ["Mount the filesystem into workers", "Read filesystem size, region, and state"],
+        administer: ["Create and list shared filesystems in a pool", "Grow an existing filesystem's size", "Delete filesystems"],
+      },
       // A mount names the share by `<pool>/<name>`, which another share can be given later, so it is pinned to the share's id.
       pinnedPermissions: ["mount"],
       requires: { create: "administer", get: "mount", list: "administer", update: "administer", remove: "administer" },
