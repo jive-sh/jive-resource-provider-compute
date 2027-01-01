@@ -8,6 +8,7 @@ import {
   personNeeded,
   refused,
   segmentedId,
+  SETUP_DEFAULTS,
   type ComponentName,
   type OperationDefinition,
   type ProviderComponentApi,
@@ -103,6 +104,15 @@ const runInPool = {
   authorizeOn: "createdIn",
 } as const satisfies Omit<OperationDefinition, "args" | "returns">;
 
+const filesystemResource = v.object({
+  id: v.string(),
+  pool: v.string(),
+  name: v.string(),
+  sizeGib: v.number(),
+  region: v.string(),
+  state: v.union(v.literal("creating"), v.literal("ready")),
+});
+
 // The connector checks ownership of this worker against `owner` (e.g. `"workflow:<name>"`). A second grant on the worker would defeat the pool binding.
 const workerTarget = { worker: workerResource.fields.id, owner: v.string() };
 
@@ -179,14 +189,7 @@ export const compute = defineResourceProvider({
       label: "Filesystems",
       description: "Filesystems that workers can mount and share",
       spec: v.object({ pool: v.string(), name: v.string(), sizeGib: v.number(), region: v.string() }),
-      resource: v.object({
-        id: v.string(),
-        pool: v.string(),
-        name: v.string(),
-        sizeGib: v.number(),
-        region: v.string(),
-        state: v.union(v.literal("creating"), v.literal("ready")),
-      }),
+      resource: filesystemResource,
       /** Connectors may grow a filesystem but must never shrink it. */
       changes: v.object({ sizeGib: v.optional(v.number()) }),
       parent: v.object({ pool: v.string() }),
@@ -210,6 +213,21 @@ export const compute = defineResourceProvider({
       // A mount names the share by `<pool>/<name>`, which another share can be given later, so it is pinned to the share's id.
       pinnedPermissions: ["mount"],
       requires: { create: "administer", get: "mount", list: "administer", update: "administer", remove: "administer" },
+      /**
+       * What an organization's deploy runs for a filesystem its manifest declares with a size and region: `id` names where
+       * the filesystem is (`<pool>/<name>`), and the connector finds the one there or, where there is none, makes it. So
+       * a deploy repeated, retried or run after a lost answer finds the filesystem it made and makes no second one; where
+       * the connector can't tell which filesystem `id` is, it refuses. It never resizes, moves or removes one. `ready`
+       * names the filesystem's immutable id, which the organization pins the workflows' bindings of it to.
+       */
+      setup: {
+        ...SETUP_DEFAULTS,
+        requires: "administer",
+        authorizeOn: "createdIn",
+        resourceArguments: [],
+        args: { sizeGib: v.number(), region: v.string() },
+        returns: ensuredOf(v.object({ ...filesystemResource.fields, immutableId: v.string() })),
+      },
       operations: {},
     }),
   },

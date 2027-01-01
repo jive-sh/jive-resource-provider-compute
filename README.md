@@ -112,6 +112,9 @@ machine.
   worker without changing its ID or pool.
 - **Filesystems outlive workers.** An organization creates a filesystem once with `administer`. Removing or updating a
   worker leaves the filesystem available to other workers.
+- **An organization's deploy makes a filesystem its manifest declares.** A filesystem's `setup` (below) takes the size
+  and region it is made with, neither with a default, so nothing that costs money is made that the manifest didn't size
+  and place. It finds before it makes, so it makes each filesystem once, and it never resizes, moves or removes one.
 
 ## Implementing it
 
@@ -133,6 +136,18 @@ A filesystem's `mount` grants may be pinned to the share's immutable id (`pinned
 organization binds a workflow's filesystem with that id, the workflow platform pins the `mount` grant to it and passes
 `immutableId` on the worker's `filesystems` mount entry (0.6.0), and the connector must mount that exact bound volume
 and refuse the mount when the `<pool>/<name>` it names is now another share. `administer` grants stay on the name.
+
+A filesystem declares `setup` (0.7.0), which an organization's deploy alone runs (`connectors:runDeploySetup` in
+`jive-abstract-organization`), for a filesystem its manifest declares with `setup.args`:
+`setup({ connection, organization, id, sizeGib, region })`, where `id` is the `<pool>/<name>` the filesystem is made at
+(`authorizeOn: "createdIn"`, needing `administer` there). The connector:
+
+- answers `ready` with the one filesystem `id` names, made earlier or now, and its `immutableId` (the share's own id at
+  its system), which the organization pins the workflows' bindings of it to;
+- finds that filesystem before making one, so a repeated or retried deploy, or one after a lost answer, makes no second;
+- refuses, making nothing, where it can't tell which filesystem `id` is (several have its name, or it can't list them),
+  or the one there is in another region or smaller than declared;
+- never resizes, moves or removes a filesystem: removing the declaration from the manifest leaves it and its data.
 
 ## Developing
 
