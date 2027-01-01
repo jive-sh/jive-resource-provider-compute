@@ -239,8 +239,10 @@ export const compute = defineResourceProvider({
          *
          * `createMachine` answers the machine the label already finds, if any, so it never makes a second. It makes the
          * machine's network guard before the machine. `refused` promises that nothing carrying the label is left; a
-         * connector that can't promise that fails instead. `account` is the connection's cloud account or team id: the caller
-         * keeps it, so it can destroy the machine through another of its connections to that account once this one is gone.
+         * connector that can't promise that fails instead. `account` is the connection's cloud account or team id,
+         * exactly the `account.id` that `connection:forOrganization` gives for the connection: the caller keeps it and
+         * compares the two, so it can destroy the machine through another of its connections to that account once this one
+         * is gone.
          */
         createMachine: {
           ...runInPool,
