@@ -214,6 +214,39 @@ describe("permissions", () => {
   });
 });
 
+describe("a filesystem's setup", () => {
+  const setup = Option.getOrThrow(filesystem.setup);
+
+  test("takes the place the filesystem is made in, with a size and a region it can't do without, and needs administer there", () => {
+    expect(setup).toMatchObject({ requires: "administer", authorizeOn: "createdIn", resourceArguments: [] });
+    expect(filesystem.createdIn.id).toBe(filesystem.id);
+    expect(Object.keys(setup.args).sort()).toEqual(["region", "sizeGib"]);
+    expect(setup.args).toMatchObject({
+      sizeGib: { kind: "float64", isOptional: "required" },
+      region: { kind: "string", isOptional: "required" },
+    });
+  });
+
+  test("answers the filesystem it found or made with the immutable id a binding of it is pinned to", () => {
+    type Setup = ComputeComponentApi["filesystems"]["setup"];
+    type Made = Extract<FunctionReturnType<Setup>, { status: "ready" }>["resource"];
+    expectTypeOf<Made>().toEqualTypeOf<{
+      id: string;
+      pool: string;
+      name: string;
+      sizeGib: number;
+      region: string;
+      state: "creating" | "ready";
+      immutableId: string;
+    }>();
+    expectTypeOf<Pick<FunctionArgs<Setup>, "id" | "sizeGib" | "region">>().toEqualTypeOf<{ id: string; sizeGib: number; region: string }>();
+  });
+
+  test("a worker has none", () => {
+    expect(worker.setup).toEqual(Option.none());
+  });
+});
+
 describe("jive-abstract-resource-provider contract validation", () => {
   const source = { packageName: "jive-resource-provider-compute", maybeConfiguredKind: Option.none() };
 
@@ -230,6 +263,15 @@ describe("jive-abstract-resource-provider contract validation", () => {
       { name: "createBound", requires: "run", authorizeAt: Option.some("createdIn") },
       { name: "getBound", requires: "run", authorizeAt: Option.some("createdIn") },
       { name: "removeBound", requires: "run", authorizeAt: Option.some("createdIn") },
+    ]);
+
+    const setups = manifest.resourceTypes.map(({ name, setup }) => ({
+      name,
+      setup: Option.map(setup, ({ requires, authorizeAt, resourceArguments }) => ({ requires, authorizeAt, resourceArguments })),
+    }));
+    expect(setups).toEqual([
+      { name: "worker", setup: Option.none() },
+      { name: "filesystem", setup: Option.some({ requires: "administer", authorizeAt: Option.some("createdIn"), resourceArguments: [] }) },
     ]);
 
     const published = Schema.encodeSync(ResourceProviderManifestSchema)(manifest);
