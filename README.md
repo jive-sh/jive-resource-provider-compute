@@ -40,7 +40,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
-| `worker` | Workers | `workers` | One machine running a container image—persistently or with an optional timeout—with its filesystem mounts and network access | `run` (create, get, remove and their bound variants), `administer` (list, update) |
+| `worker` | Workers | `workers` | One machine running a container image—persistently or with an optional timeout—with its filesystem mounts and network access | `run` (create, get, remove, their bound variants and the machine operations), `administer` (list; `update` changes nothing) |
 | `filesystem` | Filesystems | `filesystems` | Shared files that persist after workers exit | `mount` (get), `administer` (create, list, update, remove) |
 
 Workers and filesystems have IDs of the form `<pool>/<name>` (lowercase letters, digits and inner dashes, at most
@@ -66,7 +66,43 @@ runs cleanup without creating per-worker grants. Each bound operation returns th
 counterpart.
 
 Operators and CI can still use `workers.create` with `run` on the pool, `workers.get` and `workers.remove` with `run`
-on the exact worker ID, and `workers.update` or `workers.list` with `administer`.
+on the exact worker ID, and `workers.list` with `administer`.
+
+## Stateless machines (0.8.0)
+
+Four more operations let a caller, such as the workflow platform's launcher, keep a machine's whole run (its deadline,
+its report, its output and its removal) while the connector keeps nothing of it. They sit beside the bound operations,
+which keep working for the machines started through them.
+
+All four take the pool as `id` and need `run` there. `worker` is the `<pool>/<name>` the caller chose and never reuses,
+and `deployment` names the caller's own deployment, so two deployments of one organization (a preview and a production
+server) never see each other's machines. The connector derives one label from the organization, `deployment` and
+`worker`, and puts it on every resource it makes for the machine from that resource's first moment: that label is how it
+finds the machine again, with nothing stored. The contract prescribes no form for the label: a connector uses what its
+system allows (DigitalOcean keeps its hex tag), so long as the machine is found again from the organization, `deployment`
+and `worker` alone. The caller keeps the `account` `createMachine` answers, so it can destroy the machine through another
+of its connections to that account once the first is gone.
+
+| Operation | Answers | The connector promises |
+| --- | --- | --- |
+| `createMachine({ id, worker, deployment, spec })` | `created` with the machine and `account`, the connection's cloud account or team id, or `refused` | It answers the machine the label already finds rather than make a second. It makes the machine's network guard before the machine. `refused` means nothing carrying the label is left; where it can't promise that, the call fails instead. |
+| `getMachine({ id, worker, deployment })` | `found` with the machine and `account`, or `gone` | `gone` only once a listing of the label finds nothing. `account` is the same as `createMachine` answers, so a caller whose create lost its answer still learns it. |
+| `destroyMachine({ id, worker, deployment })` | `gone`, or `pending` with why | It removes everything carrying the label, and answers `gone` only once a listing shows none is left, for a machine already gone too. |
+| `listMachines({ id, deployment })` | `listed` with the machines | Every machine it made for the organization and deployment in the pool that is still there. |
+
+A machine is `{ id, state, resources, createdAt }`. `id` is the `<pool>/<name>` worker id its caller chose, in `getMachine`
+and `listMachines` alike. A label derived from it, such as a hash, can't be turned back into it, so a connector keeps the
+id itself somewhere its system shows, such as the machine's name or a tag of its own. `state` is `starting`, `running` or `stopped` (off, not yet removed),
+and `resources` how many of the system's resources carry its label. It has no exit code, output, owner or end, which a
+system can't know without a store.
+
+`spec` is a worker's spec without `pool` and `name`, plus `report: { url, secret }`. The machine itself, from outside the
+task's container, posts `machineReport` once to `report.url` when the container exits or never starts:
+`{ worker, secret, exitCode, timedOut, outputBase64 }`, the output being its last `MACHINE_REPORT_OUTPUT_BYTES` (64 KiB).
+The secret goes onto the machine alone. `timeoutSeconds` only has the machine stop its container at the deadline and
+report `timedOut`: removing the machine is the caller's, through `destroyMachine`.
+
+A failed or timed-out call is never an answer: the caller treats it as not knowing, and asks `getMachine` again.
 
 ## A worker's life
 
@@ -81,26 +117,14 @@ on the exact worker ID, and `workers.update` or `workers.list` with `administer`
    `image`. Once the container exits it also answers the container's `exitCode` and the end of what it printed
    (`output`, at most 64 KiB). The `machines` count drops to 0 once the connector removes the worker's machine. A count
    above 0 after the worker ends means a machine is still running.
-3. `update` rolls an active worker in place to a new `image`, `command`, or `environment` while keeping the same
-   worker ID, pool, size, mounts, and network policy:
-
-   ```ts
-   await workers.update({
-     connection,
-     caller,
-     id: "build/warm-1",
-     changes: { image: "ghcr.io/acme/worker:1.1.0" },
-   });
-   ```
-
-   Updating a worker requires `administer` on the worker ID and never extends an existing `timeoutSeconds` deadline.
+3. A worker is never changed in place (0.8.0): a caller drains it and starts another. The abstract still has every
+   resource type answer `update`; a worker's changes hold nothing, so it changes nothing.
 4. Once a worker has ended—by exiting, by failing to start, or (when `timeoutSeconds` was set) by passing its
    deadline—its machine is removed. The connector does this whoever asks, and `get` keeps answering the result.
    `remove` stops the worker and removes its machine at once.
 
 For timed workers, a connector promises that no machine outlives its worker's deadline by more than the time its own
-cleanup takes. Its README says how it keeps that promise, how it takes the result back, and how `update` rolls the
-machine.
+cleanup takes. Its README says how it keeps that promise and how it takes the result back.
 
 ## Decisions
 
@@ -108,9 +132,9 @@ machine.
   reaches another worker. The network policy is applied to the whole machine.
 - **Persistent by default, bounded on demand.** Warm VMs omit `timeoutSeconds` and stay up without artificial expiry.
   One-shot jobs still pass `timeoutSeconds` for hard deadline enforcement.
-- **In-place image updates.** Operators with `administer` can update `image`, `command`, or `environment` on a running
-  worker without changing its ID or pool.
-- **Filesystems outlive workers.** An organization creates a filesystem once with `administer`. Removing or updating a
+- **No in-place update (0.8.0).** A stateless connector keeps no launch config to roll a machine with, so a worker is
+  drained and another started; its `update` changes nothing.
+- **Filesystems outlive workers.** An organization creates a filesystem once with `administer`. Removing a
   worker leaves the filesystem available to other workers.
 - **An organization's deploy makes a filesystem its manifest declares.** A filesystem's `setup` (below) takes the size
   and region it is made with, neither with a default, so nothing that costs money is made that the manifest didn't size
@@ -129,7 +153,7 @@ export const connector = defineConnector({ providers: [compute], system });
 
 The component implements `ComputeComponentApi` through its `connection`, `workers` and `filesystems` modules.
 The connector's build checks their functions against that type. The connector must check `mount` on each filesystem
-before mounting it and enforce each mount's access mode on both `create` and `update`. A worker's `run` or `administer`
+before mounting it and enforce each mount's access mode on `create`. A worker's `run` or `administer`
 grant alone gives no filesystem access.
 
 A filesystem's `mount` grants may be pinned to the share's immutable id (`pinnedPermissions: ["mount"]`, 0.4.0): when an
