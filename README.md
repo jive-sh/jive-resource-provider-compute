@@ -81,7 +81,10 @@ server) never see each other's machines. The connector derives one label from th
 finds the machine again, with nothing stored. The contract prescribes no form for the label: a connector uses what its
 system allows (DigitalOcean keeps its hex tag), so long as the machine is found again from the organization, `deployment`
 and `worker` alone. The caller keeps the `account` `createMachine` answers, so it can destroy the machine through another
-of its connections to that account once the first is gone.
+of its connections to that account once the first is gone. It is exactly the `account.id` that
+`connection:forOrganization` gives for that connection: a caller finds the other connections by comparing the two, and
+a connector that answers another id, such as a name or a number of the same account, makes that find nothing without
+any error.
 
 | Operation | Answers | The connector promises |
 | --- | --- | --- |
