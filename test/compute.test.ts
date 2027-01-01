@@ -3,7 +3,7 @@ import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Option, Result, Schema } from "effect";
 import { extractResourceProviderManifest, ResourceProviderManifestSchema, validateResourceProvider } from "jive-abstract-resource-provider";
 import * as providerModule from "../src/index";
-import { compute, type ComputeComponentApi } from "../src/index";
+import { compute, MACHINE_REPORT_OUTPUT_BYTES, machineReport, type ComputeComponentApi } from "../src/index";
 
 const { worker, filesystem } = compute.resourceTypes;
 
@@ -72,8 +72,16 @@ describe("where a resource is created", () => {
 });
 
 describe("workers bound to one pool", () => {
-  test("all three bound operations require run on the creation pool alone and take an owner", () => {
-    expect(Object.keys(worker.operations).sort()).toEqual(["createBound", "getBound", "removeBound"]);
+  test("every bound and machine operation requires run on the creation pool alone, and the bound ones take an owner", () => {
+    expect(Object.keys(worker.operations).sort()).toEqual([
+      "createBound",
+      "createMachine",
+      "destroyMachine",
+      "getBound",
+      "getMachine",
+      "listMachines",
+      "removeBound",
+    ]);
     for (const operation of Object.values(worker.operations)) {
       expect(operation).toMatchObject({ requires: "run", authorizeOn: "createdIn", idArguments: [] });
     }
@@ -110,19 +118,52 @@ describe("workers bound to one pool", () => {
   });
 });
 
-describe("worker timeout and in-place updates", () => {
+describe("the stateless machine contract", () => {
+  const { createMachine, getMachine, destroyMachine, listMachines } = worker.operations;
+
+  test("each operation names the machine by the worker id its caller chose and the caller's deployment", () => {
+    expect(Object.keys(createMachine.args).sort()).toEqual(["deployment", "spec", "worker"]);
+    for (const operation of [getMachine, destroyMachine]) expect(Object.keys(operation.args).sort()).toEqual(["deployment", "worker"]);
+    expect(Object.keys(listMachines.args)).toEqual(["deployment"]);
+    for (const operation of [createMachine, getMachine, destroyMachine, listMachines]) {
+      expect(operation.args.deployment).toMatchObject({ kind: "string", isOptional: "required" });
+    }
+  });
+
+  test("a machine's spec is a worker's launch fields and where its report goes, with no pool, name or owner", () => {
+    const fields = createMachine.args.spec.fields;
+    expect(Object.keys(fields).sort()).toEqual(["command", "cpus", "environment", "filesystems", "image", "memoryGib", "network", "report", "timeoutSeconds"]);
+    expect(fields.timeoutSeconds).toBe(worker.spec.fields.timeoutSeconds);
+    expect(fields.filesystems).toBe(worker.spec.fields.filesystems);
+    expect(Object.keys(fields.report.fields).sort()).toEqual(["secret", "url"]);
+  });
+
+  test("the connector answers only what its system shows: no exit code, output, owner or end", () => {
+    type Workers = ComputeComponentApi["workers"];
+    type Machine = { id: string; state: "starting" | "running" | "stopped"; resources: number; createdAt: number };
+    type Refused = { status: "refused"; reason: string };
+    expectTypeOf<FunctionReturnType<Workers["createMachine"]>>().toEqualTypeOf<{ status: "created"; machine: Machine; account: string } | Refused>();
+    type Found = { status: "found"; machine: Machine; account: string };
+    expectTypeOf<FunctionReturnType<Workers["getMachine"]>>().toEqualTypeOf<Found | { status: "gone" } | Refused>();
+    expectTypeOf<FunctionReturnType<Workers["destroyMachine"]>>().toEqualTypeOf<{ status: "gone" } | { status: "pending"; reason: string } | Refused>();
+    expectTypeOf<FunctionReturnType<Workers["listMachines"]>>().toEqualTypeOf<{ status: "listed"; machines: Array<Machine> } | Refused>();
+  });
+
+  test("the report a machine posts carries its worker id, its secret, how it ended and the end of its output", () => {
+    expect(Object.keys(machineReport.fields).sort()).toEqual(["exitCode", "outputBase64", "secret", "timedOut", "worker"]);
+    expect(machineReport.fields.exitCode).toMatchObject({ kind: "union" });
+    expect(MACHINE_REPORT_OUTPUT_BYTES).toBe(64 * 1024);
+  });
+});
+
+describe("worker timeout, and no in-place update", () => {
   test("timeoutSeconds is optional on worker spec so persistent workers run without expiry", () => {
     expect(worker.spec.fields.timeoutSeconds).toMatchObject({ kind: "float64", isOptional: "optional" });
     expect(worker.resource.fields.image).toMatchObject({ kind: "string", isOptional: "optional" });
   });
 
-  test("worker changes accept optional image, command and environment", () => {
-    expect(Object.keys(worker.changes.fields).sort()).toEqual(["command", "environment", "image"]);
-    expect(worker.changes.fields).toMatchObject({
-      image: { kind: "string", isOptional: "optional" },
-      command: { kind: "array", isOptional: "optional" },
-      environment: { kind: "record", isOptional: "optional" },
-    });
+  test("a worker is never changed in place: its changes hold nothing, so a stateless connector keeps no launch config", () => {
+    expect(Object.keys(worker.changes.fields)).toEqual([]);
   });
 });
 
@@ -204,8 +245,9 @@ describe("permissions", () => {
         "Start persistent or timed container workers in a pool",
         "Read worker state, exit code, and output",
         "Stop workers and remove their dedicated machines",
+        "List the machines started in a pool for one deployment",
       ],
-      administer: ["List workers in a pool", "Update a worker's container image, command, or environment in place"],
+      administer: ["List workers in a pool"],
     });
     expect(filesystem.permissionCapabilities).toEqual({
       mount: ["Mount the filesystem into workers", "Read filesystem size, region, and state"],
@@ -263,6 +305,10 @@ describe("jive-abstract-resource-provider contract validation", () => {
       { name: "createBound", requires: "run", authorizeAt: Option.some("createdIn") },
       { name: "getBound", requires: "run", authorizeAt: Option.some("createdIn") },
       { name: "removeBound", requires: "run", authorizeAt: Option.some("createdIn") },
+      { name: "createMachine", requires: "run", authorizeAt: Option.some("createdIn") },
+      { name: "getMachine", requires: "run", authorizeAt: Option.some("createdIn") },
+      { name: "destroyMachine", requires: "run", authorizeAt: Option.some("createdIn") },
+      { name: "listMachines", requires: "run", authorizeAt: Option.some("createdIn") },
     ]);
 
     const setups = manifest.resourceTypes.map(({ name, setup }) => ({
@@ -333,7 +379,6 @@ describe("what a grant on a pool, a worker or a filesystem is checked against", 
 
   test("no change gives a worker or a filesystem another id", () => {
     expect(worker.idAfterChanges(cache, {})).toBe("unchanged");
-    expect(worker.idAfterChanges(cache, { image: "ghcr.io/acme/worker:2", command: ["serve"], environment: { MODE: "warm" } })).toBe("unchanged");
     expect(filesystem.idAfterChanges(cache, { sizeGib: 100 })).toBe("unchanged");
   });
 });

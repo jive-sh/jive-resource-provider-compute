@@ -45,9 +45,8 @@ export const network = v.union(
 /** How a worker ended, or that it hasn't. */
 export const workerState = v.union(v.literal("starting"), v.literal("running"), v.literal("succeeded"), v.literal("failed"), v.literal("timedOut"));
 
-const workerSpec = v.object({
-  pool: v.string(),
-  name: v.string(),
+/** What a worker runs and on what: every field of its spec but where it is and what it is called. */
+const launchFields = {
   /** The image the task runs, as a registry names it: `ghcr.io/acme/step:1.2.0`. */
   image: v.string(),
   /** The image's command, replaced; the image's own where empty. */
@@ -76,7 +75,55 @@ const workerSpec = v.object({
    * its container exits or `remove` is called.
    */
   timeoutSeconds: v.optional(v.number()),
+};
+
+const workerSpec = v.object({ pool: v.string(), name: v.string(), ...launchFields });
+
+/** The most of a task's output a machine's report carries: its end. */
+export const MACHINE_REPORT_OUTPUT_BYTES = 64 * 1024;
+
+/**
+ * What a machine started by `createMachine` posts, once, to its spec's `report.url` when its task's container exits or
+ * never starts: the worker id it was created as, the secret its spec carried, the container's exit code (null when it
+ * never ran or was stopped at its deadline), whether it was stopped at its `timeoutSeconds`, and the last
+ * `MACHINE_REPORT_OUTPUT_BYTES` of what it printed, base64. The machine itself sends it, from outside the task's
+ * container; the connector neither receives nor keeps it.
+ */
+export const machineReport = v.object({
+  worker: v.string(),
+  secret: v.string(),
+  exitCode: v.union(v.number(), v.null()),
+  timedOut: v.boolean(),
+  outputBase64: v.string(),
 });
+
+/**
+ * What `createMachine` starts: a worker's launch fields, and where and with what secret the machine posts its
+ * `machineReport`. The secret goes onto the machine alone: never into a log, a stored record or an answer. Here
+ * `timeoutSeconds` only has the machine stop its container at the deadline and report `timedOut`: removing the machine
+ * is its caller's, through `destroyMachine`.
+ */
+const machineSpec = v.object({ ...launchFields, report: v.object({ url: v.string(), secret: v.string() }) });
+
+/**
+ * A machine as its compute system shows it now, with nothing a connector would have to store: `stopped` once the machine
+ * is off but not yet removed, and `resources`, how many of the system's resources carry the machine's label (the
+ * machine, its network guard, its tag), so more than 0 is something still there to remove.
+ */
+const machineView = v.object({
+  /**
+   * The `<pool>/<name>` worker id its caller chose, in `getMachine` and `listMachines` alike. A label derived from it (a
+   * hash, say) can't be turned back into it, so a connector keeps the id itself somewhere its system shows, such as the
+   * machine's name or a tag of its own.
+   */
+  id: v.string(),
+  state: v.union(v.literal("starting"), v.literal("running"), v.literal("stopped")),
+  resources: v.number(),
+  createdAt: v.number(),
+});
+
+/** Nothing the connector made for a machine is left: a listing of its label found none. */
+const gone = v.object({ status: v.literal("gone") });
 
 const workerResource = v.object({
   id: v.string(),
@@ -119,7 +166,7 @@ const workerTarget = { worker: workerResource.fields.id, owner: v.string() };
 /**
  * Compute provides workers that run a container image on a dedicated machine and filesystems they can share.
  * Workers with `timeoutSeconds` omitted stay running persistently until their container exits or `remove` is called,
- * and can update their container `image`, `command` or `environment` in place. Workers with `timeoutSeconds` set are
+ * and are never changed in place: a caller drains one and starts another. Workers with `timeoutSeconds` set are
  * stopped and removed once their deadline passes. The result stays readable through `get` after the machine is gone.
  */
 export const compute = defineResourceProvider({
@@ -131,14 +178,12 @@ export const compute = defineResourceProvider({
       description: "Dedicated machines that run a container image persistently or with an optional timeout",
       spec: workerSpec,
       resource: workerResource,
-      changes: v.object({
-        /** Replace the container image the worker runs. */
-        image: v.optional(v.string()),
-        /** Replace the container command; pass `[]` to use the image's own command. */
-        command: v.optional(v.array(v.string())),
-        /** Replace the container environment variables. */
-        environment: v.optional(v.record(v.string(), v.string())),
-      }),
+      /**
+       * Nothing (0.8.0): a worker is never changed in place. A stateless connector keeps no launch config to roll a machine
+       * with, so a caller drains a worker and starts another. The abstract still has every resource type answer `update`,
+       * which for a worker now changes nothing.
+       */
+      changes: v.object({}),
       parent: v.object({ pool: v.string() }),
       id: pooledId,
       createdIn: {
@@ -162,8 +207,9 @@ export const compute = defineResourceProvider({
           "Start persistent or timed container workers in a pool",
           "Read worker state, exit code, and output",
           "Stop workers and remove their dedicated machines",
+          "List the machines started in a pool for one deployment",
         ],
-        administer: ["List workers in a pool", "Update a worker's container image, command, or environment in place"],
+        administer: ["List workers in a pool"],
       },
       requires: { create: "run", get: "run", list: "administer", update: "administer", remove: "run" },
       operations: {
@@ -181,6 +227,49 @@ export const compute = defineResourceProvider({
           ...runInPool,
           args: workerTarget,
           returns: v.union(v.object({ status: v.literal("removed") }), missing, personNeeded, refused),
+        },
+        /**
+         * The stateless machine contract (0.8.0): the caller keeps the machine's run (its deadline, report and output),
+         * and the connector keeps nothing of it. `id` is the pool, `worker` the `<pool>/<name>` the caller chose and never
+         * reuses, and `deployment` the caller's own deployment. The connector derives one label from the organization,
+         * `deployment` and `worker`, and puts it on every resource it makes for the machine from that resource's first
+         * moment, so the label finds the machine again with nothing stored, and two deployments of one organization never
+         * see each other's machines. The contract prescribes no form for the label: a connector keeps whatever its system
+         * allows, so long as the machine is found again from the organization, `deployment` and `worker` alone.
+         *
+         * `createMachine` answers the machine the label already finds, if any, so it never makes a second. It makes the
+         * machine's network guard before the machine. `refused` promises that nothing carrying the label is left; a
+         * connector that can't promise that fails instead. `account` is the connection's cloud account or team id: the caller
+         * keeps it, so it can destroy the machine through another of its connections to that account once this one is gone.
+         */
+        createMachine: {
+          ...runInPool,
+          args: { worker: v.string(), deployment: v.string(), spec: machineSpec },
+          returns: v.union(v.object({ status: v.literal("created"), machine: machineView, account: v.string() }), refused),
+        },
+        /**
+         * The machine as its system shows it, with the connection's cloud `account`, as `createMachine` answers it, so a caller
+         * whose create lost its answer still learns it; or `gone` once a listing of its label finds nothing.
+         */
+        getMachine: {
+          ...runInPool,
+          args: { worker: v.string(), deployment: v.string() },
+          returns: v.union(v.object({ status: v.literal("found"), machine: machineView, account: v.string() }), gone, refused),
+        },
+        /**
+         * Removes everything carrying the machine's label. `gone` only once a listing shows none is left, so it is also
+         * the answer for a machine already gone; `pending` when something is left, with why.
+         */
+        destroyMachine: {
+          ...runInPool,
+          args: { worker: v.string(), deployment: v.string() },
+          returns: v.union(gone, v.object({ status: v.literal("pending"), reason: v.string() }), refused),
+        },
+        /** Every machine this connector made for the organization and `deployment` in the pool that is still there. */
+        listMachines: {
+          ...runInPool,
+          args: { deployment: v.string() },
+          returns: v.union(v.object({ status: v.literal("listed"), machines: v.array(machineView) }), refused),
         },
       },
     }),
